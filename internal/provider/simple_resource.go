@@ -124,7 +124,7 @@ func (r *simpleResource) Read(ctx context.Context, req resource.ReadRequest, res
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, pathRoot("name"), item.Name)...)
 	for key, val := range item.Attrs {
 		switch key {
-		case "version", "parent_category_id", "parent":
+		case "version", "category_id", "parent_category_id", "parent":
 			resp.Diagnostics.Append(resp.State.SetAttribute(ctx, pathRoot(key), val)...)
 		case "hidden":
 			resp.Diagnostics.Append(resp.State.SetAttribute(ctx, pathRoot(key), val == "1")...)
@@ -220,14 +220,14 @@ func (r *simpleResource) readSimplePlan(ctx context.Context, plan simplePlanGett
 func NewApplicationResource() resource.Resource {
 	return newSimpleResource(simpleSpec{TypeName: "application", Description: "Manage an Airlock allowlist application package.", UnverifiedCreateOnly: "category_id", Attrs: map[string]schema.Attribute{
 		"name":        requiredReplaceString("Application package name."),
-		"version":     optionalComputedReplaceString("Application package version."),
-		"category_id": optionalComputedCreateOnlyString("Create-time application category ID. Airlock's application list does not return category provenance, so this value is preserved from configuration and is not verified during refresh."),
+		"version":     optionalComputedReplaceString("Application package version. Required for creation on Airlock 7.0.2 and 7.1.0."),
+		"category_id": optionalComputedCreateOnlyString("Existing category or subcategory ID. Required for creation on Airlock 7.0.2 and 7.1.0. Refresh reads the category when the server returns it. Older listings preserve the recorded value."),
 	}, Create: func(ctx context.Context, c *client.Client, m simpleModel) (string, error) {
 		return c.CreateApplication(ctx, m.Name.ValueString(), m.Version.ValueString(), m.CategoryID.ValueString())
 	}, Delete: func(ctx context.Context, c *client.Client, id string) error { return c.DeleteApplication(ctx, id) }, List: (*client.Client).ListApplications})
 }
 func NewApplicationCategoryResource() resource.Resource {
-	return newSimpleResource(simpleSpec{TypeName: "application_category", Description: "Manage an Airlock application category or subcategory.", Attrs: map[string]schema.Attribute{
+	return newSimpleResource(simpleSpec{TypeName: "application_category", Description: "Manage an Airlock application subcategory. Deletion requires an empty category and visibility of the category tree and allowlists. Older listings without category IDs cannot establish emptiness when allowlists exist.", Attrs: map[string]schema.Attribute{
 		"name":               requiredReplaceString("Category name."),
 		"parent_category_id": requiredReplaceString("Parent category ID. Airlock creates categories beneath an existing parent category."),
 	}, Create: func(ctx context.Context, c *client.Client, m simpleModel) (string, error) {
@@ -238,24 +238,11 @@ func NewApplicationCategoryResource() resource.Resource {
 }
 func NewBaselineResource() resource.Resource {
 	return newSimpleResource(simpleSpec{TypeName: "baseline", Description: "Manage an Airlock baseline package or import an Airlock reference baseline.", UnverifiedCreateOnly: "reference_name", Attrs: map[string]schema.Attribute{
-		"name":           requiredReplaceString("Baseline name."),
-		"reference_name": optionalComputedCreateOnlyString("Create-time reference baseline name to import instead of creating an empty baseline. Airlock does not return reference provenance during refresh."),
+		"name":           requiredReplaceString("Baseline name. For a reference import, use the export name stored in the archive."),
+		"reference_name": optionalComputedCreateOnlyString("Reference archive filename to queue for import. Airlock does not return reference provenance during refresh."),
 	}, Create: func(ctx context.Context, c *client.Client, m simpleModel) (string, error) {
 		if !m.ReferenceName.IsNull() && !m.ReferenceName.IsUnknown() && m.ReferenceName.ValueString() != "" {
-			if err := c.ImportReferenceBaseline(ctx, m.ReferenceName.ValueString()); err != nil {
-				return "", err
-			}
-			items, err := c.ListBaselines(ctx)
-			if err != nil {
-				return "", err
-			}
-			if item, ok := client.FindByName(items, m.ReferenceName.ValueString()); ok {
-				return item.ID, nil
-			}
-			if item, ok := client.FindByName(items, m.Name.ValueString()); ok {
-				return item.ID, nil
-			}
-			return "", nil
+			return c.ImportReferenceBaseline(ctx, m.ReferenceName.ValueString(), m.Name.ValueString())
 		}
 		return c.CreateBaseline(ctx, m.Name.ValueString())
 	}, Delete: func(ctx context.Context, c *client.Client, id string) error { return c.DeleteBaseline(ctx, id) }, List: (*client.Client).ListBaselines})
@@ -268,7 +255,7 @@ func NewBlocklistResource() resource.Resource {
 func NewGroupResource() resource.Resource {
 	return newSimpleResource(simpleSpec{TypeName: "group", Description: "Manage an Airlock policy group.", Attrs: map[string]schema.Attribute{
 		"name":   requiredReplaceString("Group name."),
-		"parent": optionalComputedReplaceString("Parent group name or ID, if Airlock requires one."),
+		"parent": optionalComputedReplaceString("Parent group ID. Omit to create a top-level group."),
 		"hidden": optionalComputedReplaceBool("Whether the group is hidden."),
 	}, Create: func(ctx context.Context, c *client.Client, m simpleModel) (string, error) {
 		return c.CreateGroup(ctx, m.Name.ValueString(), m.Parent.ValueString(), m.Hidden.ValueBool())

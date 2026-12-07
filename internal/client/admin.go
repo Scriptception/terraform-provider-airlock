@@ -3,6 +3,8 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"strings"
 )
 
 type Metarule struct {
@@ -14,17 +16,24 @@ type Metarule struct {
 }
 
 type HashQueryResult struct {
-	Hash string `json:"hash"`
-	Data struct {
+	SHA256 string `json:"sha256"`
+	// Hash preserves the original provider JSON output key.
+	Hash   string `json:"hash"`
+	Result string `json:"result"`
+	Data   *struct {
 		Applications []application `json:"applications"`
 		Baselines    []baseline    `json:"baselines"`
 		Blocklists   []blocklist   `json:"blocklists"`
 	} `json:"data"`
 }
 
-func (c *Client) GetGroupPolicyRaw(ctx context.Context, groupID string) (map[string]any, error) {
+func (c *Client) GetGroupPolicyRaw(ctx context.Context, groupID string, includeAgenticDetails bool) (map[string]any, error) {
 	out := map[string]any{}
-	err := c.Post(ctx, "/v1/group/policies", Values("groupid", groupID), nil, &out)
+	params := Values("groupid", groupID)
+	if includeAgenticDetails {
+		params.Set("include_agentic_details", "true")
+	}
+	err := c.Post(ctx, "/v1/group/policies", params, nil, &out)
 	return out, err
 }
 
@@ -63,6 +72,16 @@ func (c *Client) SetGroupProxyEnabled(ctx context.Context, groupID string, enabl
 }
 
 func (c *Client) SetGroupProxySettings(ctx context.Context, groupID, server, port string, authentication int64, username, password *string) error {
+	if c.groupProxySettingsJSON {
+		body := map[string]string{"groupid": groupID, "server": server, "port": port, "authentication": IntString(authentication)}
+		if username != nil {
+			body["username"] = *username
+		}
+		if password != nil {
+			body["password"] = *password
+		}
+		return c.Post(ctx, "/v1/group/settings/proxy/settings", nil, body, nil)
+	}
 	params := Values("groupid", groupID, "authentication", IntString(authentication))
 	params.Set("server", server)
 	params.Set("port", port)
@@ -80,11 +99,7 @@ func (c *Client) SetGroupScriptControl(ctx context.Context, groupID string, scri
 }
 
 func (c *Client) ListApplicationMetarules(ctx context.Context, applicationID string, includeCriteria bool) ([]Metarule, error) {
-	var out struct {
-		Metarules []Metarule `json:"metarules"`
-	}
-	err := c.Post(ctx, "/v1/application/metarule", Values("applicationid", applicationID, "include_criteria", BoolInt(includeCriteria)), nil, &out)
-	return out.Metarules, err
+	return postList[Metarule](ctx, c, "/v1/application/metarule", Values("applicationid", applicationID, "include_criteria", BoolInt(includeCriteria)), nil, "metarules")
 }
 
 func (c *Client) CreateApplicationMetarule(ctx context.Context, body map[string]any) (string, error) {
@@ -118,11 +133,7 @@ func (c *Client) DeleteApplicationMetarule(ctx context.Context, id string) error
 }
 
 func (c *Client) ListBlocklistMetarules(ctx context.Context, blocklistID string, includeCriteria bool) ([]Metarule, error) {
-	var out struct {
-		Metarules []Metarule `json:"metarules"`
-	}
-	err := c.Post(ctx, "/v1/blocklist/metarule", nil, map[string]any{"blocklistid": blocklistID, "include_criteria": includeCriteria}, &out)
-	return out.Metarules, err
+	return postList[Metarule](ctx, c, "/v1/blocklist/metarule", nil, map[string]any{"blocklistid": blocklistID, "include_criteria": includeCriteria}, "metarules")
 }
 
 func (c *Client) CreateBlocklistMetarule(ctx context.Context, body map[string]any) (string, error) {
@@ -182,7 +193,32 @@ func (c *Client) QueryHashes(ctx context.Context, hashes []string) ([]HashQueryR
 		Results []HashQueryResult `json:"results"`
 	}
 	err := c.Post(ctx, "/v1/hash/query", nil, map[string]any{"hashes": hashes}, &out)
-	return out.Results, err
+	if err != nil {
+		return nil, err
+	}
+	if len(hashes) == 0 || len(out.Results) != len(hashes) {
+		return nil, fmt.Errorf("airlock: hash/query did not return one result per requested SHA256")
+	}
+	for i := range out.Results {
+		result := &out.Results[i]
+		if result.SHA256 == "" || !strings.EqualFold(result.SHA256, hashes[i]) {
+			return nil, fmt.Errorf("airlock: hash/query returned a different SHA256 at position %d", i)
+		}
+		switch result.Result {
+		case "Success":
+			if result.Data == nil {
+				return nil, fmt.Errorf("airlock: hash/query omitted data for a successful result at position %d", i)
+			}
+		case "Fail (Not Found)":
+			if result.Data != nil {
+				return nil, fmt.Errorf("airlock: hash/query returned data for a missing hash at position %d", i)
+			}
+		default:
+			return nil, fmt.Errorf("airlock: hash/query could not establish the result at position %d", i)
+		}
+		result.Hash = result.SHA256
+	}
+	return out.Results, nil
 }
 
 func (c *Client) AddRepositoryHashes(ctx context.Context, hashes []map[string]string) error {
@@ -248,9 +284,32 @@ func (c *Client) ListReferenceBaselines(ctx context.Context) ([]Named, error) {
 	for _, b := range out.ReferenceBaselines {
 		items = append(items, Named{ID: b.Name, Name: b.Name})
 	}
-	return sortNamed(items), nil
+	return sortedInventory(items)
 }
 
-func (c *Client) ImportReferenceBaseline(ctx context.Context, name string) error {
-	return c.Post(ctx, "/v1/baseline/import_reference", Values("name", name), nil, nil)
+func (c *Client) ImportReferenceBaseline(ctx context.Context, archive, exportName string) (string, error) {
+	before, err := c.ListBaselines(ctx)
+	if err != nil {
+		return "", err
+	}
+	if _, exists := FindByName(before, exportName); exists {
+		return "", fmt.Errorf("airlock: a baseline already has the requested export name; import the existing ID to manage it")
+	}
+	if err := c.Post(ctx, "/v1/baseline/import_reference", Values("name", archive), nil, nil); err != nil {
+		return "", err
+	}
+	// The import is asynchronous. Poll only the list, never resubmit the import.
+	var id string
+	err = c.waitForInventory(ctx, func(ctx context.Context) (bool, error) {
+		items, err := c.ListBaselines(ctx)
+		if err != nil {
+			return false, err
+		}
+		id, err = createdNamedID(before, items, exportName, nil)
+		return id != "", err
+	})
+	if err != nil {
+		return "", fmt.Errorf("airlock: reference import queued but the new baseline ID could not be confirmed; check the baseline inventory before retrying: %w", err)
+	}
+	return id, nil
 }

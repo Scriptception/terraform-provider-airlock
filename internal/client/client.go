@@ -21,20 +21,22 @@ const defaultTimeout = 30 * time.Second
 
 // Client talks to the Airlock Digital REST API.
 type Client struct {
-	baseURL    *url.URL
-	apiKey     string
-	httpClient *http.Client
-	userAgent  string
+	baseURL                *url.URL
+	apiKey                 string
+	httpClient             *http.Client
+	userAgent              string
+	groupProxySettingsJSON bool
 }
 
 // Config holds Airlock client configuration.
 type Config struct {
-	URL       string
-	APIKey    string
-	ProxyURL  string
-	Insecure  bool
-	UserAgent string
-	Timeout   time.Duration
+	URL                    string
+	APIKey                 string
+	ProxyURL               string
+	GroupProxySettingsJSON bool
+	Insecure               bool
+	UserAgent              string
+	Timeout                time.Duration
 }
 
 // APIError is returned for non-successful Airlock API calls. Response bodies are not included because they may contain environment data.
@@ -85,7 +87,7 @@ func New(cfg Config) (*Client, error) {
 	if ua == "" {
 		ua = "terraform-provider-airlock"
 	}
-	return &Client{baseURL: u, apiKey: cfg.APIKey, httpClient: &http.Client{Timeout: timeout, Transport: transport}, userAgent: ua}, nil
+	return &Client{baseURL: u, apiKey: cfg.APIKey, httpClient: &http.Client{Timeout: timeout, Transport: transport}, userAgent: ua, groupProxySettingsJSON: cfg.GroupProxySettingsJSON}, nil
 }
 
 type envelope struct {
@@ -95,6 +97,12 @@ type envelope struct {
 
 // Post sends Airlock's POST-style API request. Parameters are encoded as query parameters unless body is non-nil.
 func (c *Client) Post(ctx context.Context, path string, params url.Values, body any, out any) error {
+	return c.post(ctx, path, params, body, out, false)
+}
+
+// Some create responses acknowledge the mutation without returning an ID.
+// These callers identify the new object from their before/after inventories.
+func (c *Client) post(ctx context.Context, path string, params url.Values, body any, out any, optionalResponse bool) error {
 	var reqBody io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -120,6 +128,10 @@ func (c *Client) Post(ctx context.Context, path string, params url.Values, body 
 	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err
+		}
 		return fmt.Errorf("airlock: POST %s: %w", path, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -128,17 +140,28 @@ func (c *Client) Post(ctx context.Context, path string, params url.Values, body 
 		return fmt.Errorf("airlock: read response for %s: %w", path, err)
 	}
 	var env envelope
-	if len(respBody) > 0 {
-		_ = json.Unmarshal(respBody, &env)
+	decodeErr := json.Unmarshal(respBody, &env)
+	// This legacy endpoint carries credentials. A server or transport can echo them.
+	if path == "/v1/group/settings/proxy/settings" && !strings.EqualFold(env.Error, "success") {
+		return &APIError{StatusCode: resp.StatusCode, Path: path}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return &APIError{StatusCode: resp.StatusCode, Path: path, AirlockErr: env.Error}
 	}
-	if env.Error != "" && !strings.EqualFold(env.Error, "success") {
+	if decodeErr != nil || env.Error == "" {
+		return fmt.Errorf("airlock: POST %s returned an invalid Airlock response envelope", path)
+	}
+	if !strings.EqualFold(env.Error, "success") {
 		return &APIError{StatusCode: resp.StatusCode, Path: path, AirlockErr: env.Error}
 	}
-	if out == nil || len(env.Response) == 0 || string(env.Response) == "null" {
+	if out == nil {
 		return nil
+	}
+	if len(env.Response) == 0 || string(env.Response) == "null" {
+		if optionalResponse {
+			return nil
+		}
+		return fmt.Errorf("airlock: POST %s omitted the response payload", path)
 	}
 	if err := json.Unmarshal(env.Response, out); err != nil {
 		return fmt.Errorf("airlock: decode response for %s: %w", path, err)
@@ -212,14 +235,19 @@ type Named struct {
 	Attrs map[string]string `json:"attrs,omitempty"`
 }
 
-func sortNamed(items []Named) []Named {
+func sortedInventory(items []Named) ([]Named, error) {
+	for _, item := range items {
+		if item.ID == "" {
+			return nil, fmt.Errorf("airlock: inventory item is missing its ID")
+		}
+	}
 	sort.Slice(items, func(i, j int) bool {
 		if items[i].Name == items[j].Name {
 			return items[i].ID < items[j].ID
 		}
 		return items[i].Name < items[j].Name
 	})
-	return items
+	return items, nil
 }
 
 func FindByID(items []Named, id string) (Named, bool) {

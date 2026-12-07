@@ -13,7 +13,9 @@ Manage Airlock Digital application control configuration as code.
 
 ```terraform
 provider "airlock" {
-  url = "https://airlock.example.com:3129"
+  # For Airlock 7.0.2 and 7.1.0 group proxy changes.
+  group_proxy_settings_encoding = "json"
+  url                           = "https://airlock.example.com:3129"
 }
 ```
 
@@ -23,6 +25,7 @@ provider "airlock" {
 ### Optional
 
 - `api_key` (String, Sensitive) Airlock API key. May also be set via AIRLOCK_API_KEY.
+- `group_proxy_settings_encoding` (String) Wire format for writes to the policy group proxy settings endpoint. Set to `json` for Airlock 7.0.2 or 7.1.0 to send credentials in the request body. The default `query` preserves the 6.1.4 and 7.0.1 contract, which places credentials in the request URL.
 - `insecure` (Boolean) Skip TLS certificate verification. May also be set via AIRLOCK_INSECURE. Disabled by default.
 - `proxy_url` (String) Explicit HTTP or HTTPS proxy for Airlock API requests. May also be set via AIRLOCK_PROXY_URL. Overrides the standard HTTP_PROXY, HTTPS_PROXY and NO_PROXY environment behaviour when configured.
 - `timeout_seconds` (Number) HTTP request timeout in seconds. May also be set via AIRLOCK_TIMEOUT_SECONDS. Defaults to 30.

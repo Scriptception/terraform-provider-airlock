@@ -28,12 +28,12 @@ resource "airlock_hash" "example" {
 
 ### Optional
 
-- `path` (String) Create-time associated file path. This value is preserved from configuration and is not verified during refresh.
+- `path` (String) Associated file path including the filename. Required for registration on 7.0.2 and 7.1.0. Older state and imports may omit it. Refresh preserves the recorded value.
 
 ### Read-Only
 
 - `id` (String) SHA256 hash.
-- `query_json` (String) Hash query result JSON returned by Airlock.
+- `query_json` (String) SHA256, per-item result and package memberships as JSON. The hash key aliases sha256 for existing configurations.
 
 ## Import
 

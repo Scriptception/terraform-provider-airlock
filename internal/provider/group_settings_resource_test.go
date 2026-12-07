@@ -456,3 +456,16 @@ func TestGroupSettingsStateUpgradeLegacyJSONValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestGroupSettingsConditionalCustomDurations(t *testing.T) {
+	raw := completeLiveGroupSettings(zeroGroupSettingsModel("group-1"))
+	delete(raw, "custom_otp")
+	settings, err := parseLiveGroupSettings("group-1", raw)
+	if err != nil || settings.CustomOTP.IsNull() || len(settings.CustomOTP.Elements()) != 0 {
+		t.Fatalf("absent optional list: %v, %v", settings.CustomOTP, err)
+	}
+	raw["custom_otp"] = true
+	if _, err := parseLiveGroupSettings("group-1", raw); err == nil {
+		t.Fatal("accepted malformed list")
+	}
+}

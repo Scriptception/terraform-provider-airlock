@@ -13,8 +13,8 @@ import (
 func testAccMutationPreCheck(t *testing.T) {
 	t.Helper()
 	testAccPreCheck(t)
-	if os.Getenv("AIRLOCK_ACC_MUTATION") == "" {
-		t.Skip("AIRLOCK_ACC_MUTATION not set; skipping mutation acceptance test")
+	if os.Getenv("AIRLOCK_ACC_MUTATION") != "1" {
+		t.Skip("AIRLOCK_ACC_MUTATION is not 1; skipping mutation acceptance test")
 	}
 }
 
@@ -24,11 +24,14 @@ func TestAccResources_mutationLifecycle(t *testing.T) {
 provider "airlock" {}
 
 resource "airlock_group" "example" {
-  name   = "tf-acc-group-%[1]s"
+  name   = "TF Acc Group %[1]s"
   hidden = false
 }
 
+data "airlock_application_categories" "available" {}
+
 resource "airlock_application" "example" {
+  category_id = data.airlock_application_categories.available.first_id
   name    = "tf-acc-application-%[1]s"
   version = "1"
 }

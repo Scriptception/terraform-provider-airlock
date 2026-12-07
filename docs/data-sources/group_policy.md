@@ -3,17 +3,19 @@
 page_title: "airlock_group_policy Data Source - airlock"
 subcategory: ""
 description: |-
-  Read the complete effective policy for an Airlock policy group.
+  Read the effective policy for an Airlock policy group. Proxy passwords and agent stop codes are redacted before entering Terraform state.
 ---
 
 # airlock_group_policy (Data Source)
 
-Read the complete effective policy for an Airlock policy group.
+Read the effective policy for an Airlock policy group. Proxy passwords and agent stop codes are redacted before entering Terraform state.
 
 ## Example Usage
 
 ```terraform
 data "airlock_group_policy" "example" {
+  # Airlock 7.1.0 supports this optional read-only field.
+  # include_agentic_details = true
   group_id = "00000000-0000-0000-0000-000000000000"
 }
 ```
@@ -24,6 +26,10 @@ data "airlock_group_policy" "example" {
 ### Required
 
 - `group_id` (String) Airlock policy group ID.
+
+### Optional
+
+- `include_agentic_details` (Boolean) Request detailed agentic policy settings on Airlock 7.1.0. Omit for earlier servers.
 
 ### Read-Only
 

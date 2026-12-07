@@ -22,11 +22,12 @@ var _ provider.Provider = (*AirlockProvider)(nil)
 type AirlockProvider struct{ version string }
 
 type providerModel struct {
-	URL            types.String `tfsdk:"url"`
-	APIKey         types.String `tfsdk:"api_key"`
-	ProxyURL       types.String `tfsdk:"proxy_url"`
-	Insecure       types.Bool   `tfsdk:"insecure"`
-	TimeoutSeconds types.Int64  `tfsdk:"timeout_seconds"`
+	GroupProxySettingsEncoding types.String `tfsdk:"group_proxy_settings_encoding"`
+	URL                        types.String `tfsdk:"url"`
+	APIKey                     types.String `tfsdk:"api_key"`
+	ProxyURL                   types.String `tfsdk:"proxy_url"`
+	Insecure                   types.Bool   `tfsdk:"insecure"`
+	TimeoutSeconds             types.Int64  `tfsdk:"timeout_seconds"`
 }
 
 func New(version string) func() provider.Provider {
@@ -38,17 +39,22 @@ func (p *AirlockProvider) Metadata(_ context.Context, _ provider.MetadataRequest
 }
 func (p *AirlockProvider) Schema(_ context.Context, _ provider.SchemaRequest, resp *provider.SchemaResponse) {
 	resp.Schema = schema.Schema{Description: "Manage Airlock Digital application control configuration as code.", Attributes: map[string]schema.Attribute{
-		"url":             schema.StringAttribute{Description: "Base URL of the Airlock REST API, for example `https://airlock.example.com:3129`. May also be set via AIRLOCK_URL.", Optional: true, Validators: []validator.String{urlValidator{}}},
-		"api_key":         schema.StringAttribute{Description: "Airlock API key. May also be set via AIRLOCK_API_KEY.", Optional: true, Sensitive: true},
-		"proxy_url":       schema.StringAttribute{Description: "Explicit HTTP or HTTPS proxy for Airlock API requests. May also be set via AIRLOCK_PROXY_URL. Overrides the standard HTTP_PROXY, HTTPS_PROXY and NO_PROXY environment behaviour when configured.", Optional: true, Validators: []validator.String{urlValidator{}}},
-		"insecure":        schema.BoolAttribute{Description: "Skip TLS certificate verification. May also be set via AIRLOCK_INSECURE. Disabled by default.", Optional: true},
-		"timeout_seconds": schema.Int64Attribute{Description: "HTTP request timeout in seconds. May also be set via AIRLOCK_TIMEOUT_SECONDS. Defaults to 30.", Optional: true, Validators: []validator.Int64{positiveInt64Validator{}}},
+		"url":                           schema.StringAttribute{Description: "Base URL of the Airlock REST API, for example `https://airlock.example.com:3129`. May also be set via AIRLOCK_URL.", Optional: true, Validators: []validator.String{urlValidator{}}},
+		"api_key":                       schema.StringAttribute{Description: "Airlock API key. May also be set via AIRLOCK_API_KEY.", Optional: true, Sensitive: true},
+		"group_proxy_settings_encoding": schema.StringAttribute{Optional: true, Description: "Wire format for writes to the policy group proxy settings endpoint. Set to `json` for Airlock 7.0.2 or 7.1.0 to send credentials in the request body. The default `query` preserves the 6.1.4 and 7.0.1 contract, which places credentials in the request URL.", Validators: []validator.String{stringOneOfValidator{allowed: []string{"query", "json"}}}},
+		"proxy_url":                     schema.StringAttribute{Description: "Explicit HTTP or HTTPS proxy for Airlock API requests. May also be set via AIRLOCK_PROXY_URL. Overrides the standard HTTP_PROXY, HTTPS_PROXY and NO_PROXY environment behaviour when configured.", Optional: true, Validators: []validator.String{urlValidator{}}},
+		"insecure":                      schema.BoolAttribute{Description: "Skip TLS certificate verification. May also be set via AIRLOCK_INSECURE. Disabled by default.", Optional: true},
+		"timeout_seconds":               schema.Int64Attribute{Description: "HTTP request timeout in seconds. May also be set via AIRLOCK_TIMEOUT_SECONDS. Defaults to 30.", Optional: true, Validators: []validator.Int64{positiveInt64Validator{}}},
 	}}
 }
 func (p *AirlockProvider) Configure(ctx context.Context, req provider.ConfigureRequest, resp *provider.ConfigureResponse) {
 	var data providerModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &data)...)
 	if resp.Diagnostics.HasError() {
+		return
+	}
+	if data.GroupProxySettingsEncoding.IsUnknown() {
+		resp.Diagnostics.AddAttributeError(pathRoot("group_proxy_settings_encoding"), "Unknown proxy settings encoding", "The encoding must be known before configuring the provider.")
 		return
 	}
 	url := firstNonEmpty(data.URL.ValueString(), os.Getenv("AIRLOCK_URL"))
@@ -75,7 +81,7 @@ func (p *AirlockProvider) Configure(ctx context.Context, req provider.ConfigureR
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	c, err := client.New(client.Config{URL: url, APIKey: apiKey, ProxyURL: proxyURL, Insecure: insecure, UserAgent: "terraform-provider-airlock/" + p.version, Timeout: time.Duration(timeout) * time.Second})
+	c, err := client.New(client.Config{URL: url, APIKey: apiKey, ProxyURL: proxyURL, GroupProxySettingsJSON: data.GroupProxySettingsEncoding.ValueString() == "json", Insecure: insecure, UserAgent: "terraform-provider-airlock/" + p.version, Timeout: time.Duration(timeout) * time.Second})
 	if err != nil {
 		resp.Diagnostics.AddError("Unable to create Airlock client", err.Error())
 		return

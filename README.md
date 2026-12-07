@@ -12,16 +12,16 @@ Manage [Airlock Digital](https://www.airlockdigital.com/) application control co
 - **19 resources** for allowlist applications, categories, metarules, baselines, blocklists, policy groups, group settings, group policy relationships, trusted path/process/publisher rules, agent assignment, and hash membership.
 - **13 data sources** for reading existing Airlock configuration, group policy, group agents, communication lists, domain groups, cloud groups, reference baselines, hash membership, and inventory.
 - Built on [terraform-plugin-framework](https://developer.hashicorp.com/terraform/plugin/framework) (protocol v6).
-- Targets the Airlock Digital REST API v6.1.4+.
+- Tracks the published Airlock Digital 7.1.0 REST reference and retains support for earlier response shapes. See the [endpoint inventory and version differences](./docs/api-coverage.md).
 
 > **Scope.** This provider manages durable administrative configuration that belongs in source control. Short-lived, operational, reporting, or sensitive workflows such as OTP retrieval, exception approval, logs, license mutation, agent download/removal, and exports are intentionally not modeled as Terraform resources. See [docs/api-coverage.md](./docs/api-coverage.md) for the current API coverage map.
 
 ## Requirements
 
 - [Terraform](https://developer.hashicorp.com/terraform/downloads) 1.11+
-- Airlock Digital REST API v6.1.4+
+- Airlock Digital REST API (public 6.1.4+, 7.0.1, 7.0.2+ and 7.1.0 references reviewed)
 - An Airlock API key with permissions for the resources you want to manage
-- [Go](https://go.dev/doc/install) 1.25.8+ only if building from source
+- [Go](https://go.dev/doc/install) 1.26.0+ only if building from source
 
 ## Quick start
 
@@ -30,7 +30,7 @@ terraform {
   required_providers {
     airlock = {
       source  = "Scriptception/airlock"
-      version = "~> 0.2"
+      version = "~> 0.3"
     }
   }
 }
@@ -47,9 +47,15 @@ Provider settings also accept environment variables: `AIRLOCK_URL`, `AIRLOCK_API
 
 Set `proxy_url` or `AIRLOCK_PROXY_URL` to force Airlock API requests through a specific proxy. An explicit proxy overrides the standard `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` environment behaviour. When it is not set, the standard environment proxy behaviour remains active.
 
+For policy group proxy changes on 7.0.2 and 7.1.0, set `group_proxy_settings_encoding = "json"` in the provider block. This sends proxy credentials in the request body. Existing configurations default to the query-string format shown in the 6.1.4 and 7.0.1 references.
+
 ## State and safety behaviour
 
-- `airlock_group_settings` reads the complete durable Airlock 6.1.4 group policy settings. It writes only settings with verified granular API contracts and rejects unsupported differences before any mutation. `proxy_password_wo` is write-only and is never stored in Terraform state. Agent stop-code changes remain blocked until the granular contract is verified. Destroy removes Terraform state only and does not reset the live policy group.
+- Package deletion is asynchronous. The provider waits up to `timeout_seconds` for the ID to disappear from the inventory.
+- Airlock category deletion can delete child categories and queue their allowlists for deletion. The provider checks both inventories and stops if the category contains either, or if the listing lacks the category information needed for this check. Avoid concurrent category or membership edits during destruction.
+- `airlock_group_policy.items_json` redacts proxy passwords and agent stop codes during refresh. State snapshots produced by older versions may still contain previous values.
+
+- `airlock_group_settings` reads its supported group policy settings. It writes only settings with verified granular API contracts and rejects unsupported differences before any mutation. `proxy_password_wo` is write-only and is never stored in Terraform state. Agent stop-code changes remain blocked until the granular contract is verified. Destroy removes Terraform state only and does not reset the live policy group.
 - `airlock_application_hashes` and `airlock_blocklist_hashes` each manage the complete hash set for one package. Use one resource per package. Removing a hash from configuration removes it from that package.
 - `airlock_baseline_hashes` remains additive because baseline and reference baseline content may also be managed outside Terraform. It manages only the hashes recorded by that resource.
 - Destroying `airlock_agent_group_assignment` fails unless `destroy_fallback_group_id` is configured. The provider moves the agent to that group and verifies the result before removing the resource from state.
@@ -134,7 +140,7 @@ A small example showing how to create a policy group, a baseline package, a bloc
 
 ```hcl
 resource "airlock_group" "servers" {
-  name   = "tf-example-windows-servers"
+  name   = "Example Windows Servers"
   hidden = false
 }
 

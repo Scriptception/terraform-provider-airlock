@@ -19,15 +19,18 @@ const (
 )
 
 func TestExtractSHA256sFromPackageXML(t *testing.T) {
-	raw := []byte(`<AirlockCapture>
+	raw := []byte(`<AirlockCapture><ResultsSection>
 		<filewrite sha256="` + hashB + `">
 			<sha256>` + hashA + `</sha256>
 			<sha512>` + hashC + hashC + `</sha512>
 		</filewrite>
 		<fileload><sha256>` + hashA + `</sha256></fileload>
-	</AirlockCapture>`)
+	</ResultsSection></AirlockCapture>`)
 
-	got := extractSHA256s(raw)
+	got, err := extractPackageSHA256s(raw, "application")
+	if err != nil {
+		t.Fatal(err)
+	}
 	want := []string{hashA, hashB}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("unexpected hashes: got %#v want %#v", got, want)
@@ -35,11 +38,15 @@ func TestExtractSHA256sFromPackageXML(t *testing.T) {
 }
 
 func TestExtractSHA256sIgnoresMetaruleCriteriaValues(t *testing.T) {
-	raw := []byte(`<AirlockCapture>
+	raw := []byte(`<AirlockCapture><ResultsSection>
 		<filewrite sha256="` + hashA + `" />
 		<criteria field="sha256" operation="match" value="` + hashB + `" />
-	</AirlockCapture>`)
-	if got, want := extractSHA256s(raw), []string{hashA}; !reflect.DeepEqual(got, want) {
+	</ResultsSection></AirlockCapture>`)
+	got, err := extractPackageSHA256s(raw, "application")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{hashA}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("unexpected hashes: got %#v want %#v", got, want)
 	}
 }
@@ -160,4 +167,19 @@ func stringsToUpper(in string) string {
 		}
 	}
 	return string(out)
+}
+
+func TestMembershipExportMustIdentifyThePackageFormat(t *testing.T) {
+	for kind, root := range map[string]string{"application": "AirlockCapture", "blocklist": "BlocklistExport", "baseline": "BaseBuilderExport"} {
+		valid := "<" + root + "><ResultsSection/></" + root + ">"
+		hashes, err := extractPackageSHA256s([]byte(valid), kind)
+		if err != nil || len(hashes) != 0 {
+			t.Errorf("%s empty export: %v %v", kind, hashes, err)
+		}
+		for _, body := range []string{"", "{}", "<html/>", "<" + root + "/>", valid + valid, "<" + root + "><ResultsSection>", "<Wrong><ResultsSection/></Wrong>"} {
+			if _, err := extractPackageSHA256s([]byte(body), kind); err == nil {
+				t.Errorf("%s accepted invalid export %q", kind, body)
+			}
+		}
+	}
 }

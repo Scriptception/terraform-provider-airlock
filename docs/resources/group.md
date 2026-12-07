@@ -14,7 +14,7 @@ Manage an Airlock policy group.
 
 ```terraform
 resource "airlock_group" "example" {
-  name   = "tf-example-group"
+  name   = "Example Group"
   hidden = false
 }
 ```
@@ -29,7 +29,7 @@ resource "airlock_group" "example" {
 ### Optional
 
 - `hidden` (Boolean) Whether the group is hidden.
-- `parent` (String) Parent group name or ID, if Airlock requires one.
+- `parent` (String) Parent group ID. Omit to create a top-level group.
 
 ### Read-Only
 

@@ -38,6 +38,9 @@ func (c *Client) GetGroupPolicy(ctx context.Context, groupID string) (*Policy, e
 	if err := c.Post(ctx, "/v1/group/policies", Values("groupid", groupID), nil, &out); err != nil {
 		return nil, err
 	}
+	if out.GroupID == "" || out.GroupID != groupID {
+		return nil, fmt.Errorf("airlock: group/policies did not return the requested group ID")
+	}
 	p := &Policy{GroupID: out.GroupID}
 	for _, a := range out.Applications {
 		p.Applications = append(p.Applications, Named{ID: a.ApplicationID, Name: a.Name})
@@ -120,7 +123,7 @@ func (c *Client) RemoveGroupPath(ctx context.Context, groupID, path string) erro
 	return c.Post(ctx, "/v1/group/path/remove", Values("groupid", groupID, "path", path), nil, nil)
 }
 func (c *Client) AddGroupProcess(ctx context.Context, groupID, process, typ, comment string) error {
-	return c.Post(ctx, "/v1/group/process/add", nil, map[string]string{"groupid": groupID, "process": process, "type": typ, "comment": comment}, nil)
+	return c.Post(ctx, "/v1/group/process/add", nil, map[string]any{"groupid": groupID, "processes": []map[string]string{{"process": process, "type": typ, "comment": comment}}}, nil)
 }
 func (c *Client) RemoveGroupProcess(ctx context.Context, groupID, process, typ string) error {
 	return c.Post(ctx, "/v1/group/process/remove", Values("groupid", groupID, "process", process, "type", typ), nil, nil)

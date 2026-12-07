@@ -3,12 +3,12 @@
 page_title: "airlock_application_category Resource - airlock"
 subcategory: ""
 description: |-
-  Manage an Airlock application category or subcategory.
+  Manage an Airlock application subcategory. Deletion requires an empty category and visibility of the category tree and allowlists. Older listings without category IDs cannot establish emptiness when allowlists exist.
 ---
 
 # airlock_application_category (Resource)
 
-Manage an Airlock application category or subcategory.
+Manage an Airlock application subcategory. Deletion requires an empty category and visibility of the category tree and allowlists. Older listings without category IDs cannot establish emptiness when allowlists exist.
 
 ## Example Usage
 

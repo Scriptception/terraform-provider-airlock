@@ -14,8 +14,9 @@ Manage an Airlock allowlist application package.
 
 ```terraform
 resource "airlock_application" "example" {
-  name    = "tf-example-application"
-  version = "1"
+  category_id = "0000000000" # Existing category or subcategory ID.
+  name        = "tf-example-application"
+  version     = "1"
 }
 ```
 
@@ -28,8 +29,8 @@ resource "airlock_application" "example" {
 
 ### Optional
 
-- `category_id` (String) Create-time application category ID. Airlock's application list does not return category provenance, so this value is preserved from configuration and is not verified during refresh.
-- `version` (String) Application package version.
+- `category_id` (String) Existing category or subcategory ID. Required for creation on Airlock 7.0.2 and 7.1.0. Refresh reads the category when the server returns it. Older listings preserve the recorded value.
+- `version` (String) Application package version. Required for creation on Airlock 7.0.2 and 7.1.0.
 
 ### Read-Only
 
