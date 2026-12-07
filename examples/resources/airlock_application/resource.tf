@@ -1,4 +1,5 @@
 resource "airlock_application" "example" {
-  name    = "tf-example-application"
-  version = "1"
+  category_id = "0000000000" # Existing category or subcategory ID.
+  name        = "tf-example-application"
+  version     = "1"
 }

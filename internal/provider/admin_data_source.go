@@ -45,7 +45,10 @@ func (d *jsonDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, r
 		"items_json": schema.StringAttribute{Computed: true, Sensitive: true, Description: "JSON response returned by Airlock. Marked sensitive because administrative data may include environment details."},
 	}
 	switch d.typeName {
-	case "group_policy", "group_agents":
+	case "group_policy":
+		attrs["include_agentic_details"] = schema.BoolAttribute{Optional: true, Description: "Request detailed agentic policy settings on Airlock 7.1.0. Omit for earlier servers."}
+		fallthrough
+	case "group_agents":
 		attrs["group_id"] = schema.StringAttribute{Required: true, Description: "Airlock policy group ID."}
 	case "hash_query":
 		attrs["hashes"] = schema.SetAttribute{Required: true, ElementType: types.StringType, Description: "SHA256 hashes to query."}
@@ -56,12 +59,22 @@ func (d *jsonDataSource) Read(ctx context.Context, req datasource.ReadRequest, r
 	args := map[string]string{}
 	var groupID types.String
 	var hashes types.Set
+	var includeAgenticDetails types.Bool
 	if d.typeName == "group_policy" || d.typeName == "group_agents" {
 		resp.Diagnostics.Append(req.Config.GetAttribute(ctx, pathRoot("group_id"), &groupID)...)
 		if resp.Diagnostics.HasError() {
 			return
 		}
 		args["group_id"] = groupID.ValueString()
+	}
+	if d.typeName == "group_policy" {
+		resp.Diagnostics.Append(req.Config.GetAttribute(ctx, pathRoot("include_agentic_details"), &includeAgenticDetails)...)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+		if includeAgenticDetails.ValueBool() {
+			args["include_agentic_details"] = "true"
+		}
 	}
 	if d.typeName == "hash_query" {
 		resp.Diagnostics.Append(req.Config.GetAttribute(ctx, pathRoot("hashes"), &hashes)...)
@@ -83,6 +96,9 @@ func (d *jsonDataSource) Read(ctx context.Context, req datasource.ReadRequest, r
 	if !groupID.IsNull() {
 		resp.Diagnostics.Append(resp.State.SetAttribute(ctx, pathRoot("group_id"), groupID)...)
 	}
+	if !includeAgenticDetails.IsNull() {
+		resp.Diagnostics.Append(resp.State.SetAttribute(ctx, pathRoot("include_agentic_details"), includeAgenticDetails)...)
+	}
 	if !hashes.IsNull() {
 		resp.Diagnostics.Append(resp.State.SetAttribute(ctx, pathRoot("hashes"), hashes)...)
 	}
@@ -90,9 +106,38 @@ func (d *jsonDataSource) Read(ctx context.Context, req datasource.ReadRequest, r
 }
 
 func NewGroupPolicyDataSource() datasource.DataSource {
-	return newJSONDataSource("group_policy", "Read the complete effective policy for an Airlock policy group.", func(ctx context.Context, c *client.Client, args map[string]string) (any, error) {
-		return c.GetGroupPolicyRaw(ctx, args["group_id"])
+	return newJSONDataSource("group_policy", "Read the effective policy for an Airlock policy group. Proxy passwords and agent stop codes are redacted before entering Terraform state.", func(ctx context.Context, c *client.Client, args map[string]string) (any, error) {
+		details := args["include_agentic_details"] == "true"
+		policy, err := c.GetGroupPolicyRaw(ctx, args["group_id"], details)
+		if err != nil {
+			return nil, err
+		}
+		if details && policy["agentic"] == nil {
+			return nil, fmt.Errorf("Airlock omitted the requested agentic details; this option requires the 7.1.0 API")
+		}
+		redactPolicySecrets(policy)
+		return policy, nil
 	})
+}
+
+func redactPolicySecrets(value any) {
+	switch v := value.(type) {
+	case map[string]any:
+		for key, field := range v {
+			switch strings.ToLower(key) {
+			case "proxypass", "agentstopcode":
+				if field != nil && field != "" {
+					v[key] = "[REDACTED]"
+				}
+			default:
+				redactPolicySecrets(field)
+			}
+		}
+	case []any:
+		for _, item := range v {
+			redactPolicySecrets(item)
+		}
+	}
 }
 
 func NewGroupAgentsDataSource() datasource.DataSource {

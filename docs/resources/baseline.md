@@ -23,11 +23,11 @@ resource "airlock_baseline" "example" {
 
 ### Required
 
-- `name` (String) Baseline name.
+- `name` (String) Baseline name. For a reference import, use the export name stored in the archive.
 
 ### Optional
 
-- `reference_name` (String) Create-time reference baseline name to import instead of creating an empty baseline. Airlock does not return reference provenance during refresh.
+- `reference_name` (String) Reference archive filename to queue for import. Airlock does not return reference provenance during refresh.
 
 ### Read-Only
 

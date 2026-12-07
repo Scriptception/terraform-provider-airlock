@@ -143,7 +143,7 @@ func groupSettingsSchema() schema.Schema {
 	}
 	return schema.Schema{
 		Version:     1,
-		Description: "Read the complete durable settings for an Airlock policy group and reconcile the settings with verified granular write contracts. Unsupported setting differences are rejected before any write. Relationship and server-computed policy fields are managed by other resources or omitted. Destroy removes Terraform state only and does not reset live group settings.",
+		Description: "Read the supported settings for an Airlock policy group and reconcile the settings with verified granular write contracts. Unsupported setting differences are rejected before any write. Relationship and server-computed policy fields are managed by other resources or omitted. Destroy removes Terraform state only and does not reset live group settings.",
 		Attributes:  attrs,
 	}
 }
@@ -320,7 +320,7 @@ func (r *groupSettingsResource) refresh(ctx context.Context, model *groupSetting
 }
 
 func (r *groupSettingsResource) readLiveGroupSettings(ctx context.Context, groupID string) (groupSettingsModel, error) {
-	policy, err := r.client.GetGroupPolicyRaw(ctx, groupID)
+	policy, err := r.client.GetGroupPolicyRaw(ctx, groupID, false)
 	if err != nil {
 		return groupSettingsModel{}, err
 	}
@@ -675,11 +675,8 @@ func parseLiveGroupSettings(groupID string, raw map[string]any) (groupSettingsMo
 	}
 	model.TrustedConfig = types.BoolValue(trustedConfigBool)
 
-	customOTP, ok := raw["custom_otp"]
-	if !ok {
-		return groupSettingsModel{}, fmt.Errorf("Airlock group settings response omitted required setting %q", "custom_otp")
-	}
-	customOTPStrings, ok := liveStringSliceValue(customOTP)
+	// The read endpoint omits custom_otp when no custom durations are configured.
+	customOTPStrings, ok := liveStringSliceValue(raw["custom_otp"])
 	if !ok {
 		return groupSettingsModel{}, fmt.Errorf("Airlock group settings response returned an invalid string list for %q", "custom_otp")
 	}

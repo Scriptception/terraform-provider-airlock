@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.0
+
+- Audited all 130 POST routes in Airlock Digital’s public 7.1.0 collection, including changes since the 6.1.4+, 7.0.1 and 7.0.2+ references.
+- Added optional read-only agentic details to `airlock_group_policy`. Its JSON output now redacts proxy passwords and agent stop codes. Earlier state snapshots may retain those values.
+- Added `group_proxy_settings_encoding = "json"` for the 7.0.2 and 7.1.0 group proxy contract. The existing `query` default preserves the 6.1.4 and 7.0.1 request format. Single-process rule writes now use the documented one-entry JSON array.
+- Fixed hash registration and refresh to recognise the returned `sha256` and per-item status. Only a confirmed missing hash leaves state. Package membership readback now requires the expected XML export and results section.
+- Refresh reads an allowlist’s subcategory or category ID when available and preserves recorded metadata on older listings. Group settings accept the documented omission of custom OTP durations.
+- Package deletion waits for inventory confirmation. Category deletion refuses to cascade into contained allowlists or subcategories, and fails closed if their absence cannot be verified. Queued reference imports look for a new ID by archive export name.
+- Reject incomplete JSON envelopes and missing inventory lists during reconciliation. Mutation acceptance tests now require the exact opt-in value `AIRLOCK_ACC_MUTATION=1`.
+- Updated gRPC and Go networking dependencies to address reachable advisories. Builds require Go 1.26 or newer. The module selects Go 1.26.11 for builds using Go’s automatic toolchain selection.
+
 ## 0.2.3
 
 - Added granular typed criteria changes for application and blocklist metarules without replacing the metarule. Known plans requiring more than one mutation call are rejected during planning and must be split into separate applies; the same guard runs before Update for previously unknown values. Immediately before a single mutation, the provider checks live criteria values against refreshed prior state and validates server-only criteria IDs and indexes; readback verifies desired final values and surviving preflight IDs. Concurrent console or API writes during apply are unsupported because Airlock does not provide conditional writes for these endpoints. Package, operating-system, legacy `criteria_json`, and recorded `settings_json` changes retain their existing replacement behaviour.

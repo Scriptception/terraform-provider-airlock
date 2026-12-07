@@ -389,3 +389,205 @@ func TestHashMembershipMutationContracts(t *testing.T) {
 func contains(s, sub string) bool {
 	return len(sub) == 0 || (len(s) >= len(sub) && (s == sub || contains(s[1:], sub) || s[:len(sub)] == sub))
 }
+
+func TestInventoryRequiresACompleteResponse(t *testing.T) {
+	for _, body := range []string{"", "<html/>", "{}", `{"error":"Success"}`, `{"error":"Success","response":{}}`} {
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, body) }))
+		c, err := New(Config{URL: s.URL, APIKey: "test-key"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = c.ListApplications(context.Background())
+		s.Close()
+		if err == nil {
+			t.Errorf("incomplete response accepted: %q", body)
+		}
+	}
+}
+
+func TestReferenceImportUsesNewExportName(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		before    string
+		after     string
+		wantID    string
+		wantPosts int
+	}{
+		{"queued archive", `[{"baselineid":"1","name":"example.tar.gz"}]`, `[{"baselineid":"1","name":"example.tar.gz"},{"baselineid":"2","name":"Example"}]`, "2", 1},
+		{"existing export", `[{"baselineid":"1","name":"Example"}]`, "", "", 0},
+		{"ambiguous export", `[]`, `[{"baselineid":"1","name":"Example"},{"baselineid":"2","name":"Example"}]`, "", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			posts := 0
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/v1/baseline":
+					rows := tc.before
+					if posts > 0 {
+						rows = tc.after
+					}
+					_, _ = io.WriteString(w, `{"error":"Success","response":{"baselines":`+rows+`}}`)
+				case "/v1/baseline/import_reference":
+					if r.URL.Query().Get("name") != "example.tar.gz" || r.Method != http.MethodPost {
+						t.Error("unexpected import request")
+					}
+					posts++
+					_, _ = io.WriteString(w, `{"error":"Success"}`)
+				default:
+					t.Error("unexpected request")
+				}
+			}))
+			defer s.Close()
+			c, err := New(Config{URL: s.URL, APIKey: "test-key"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			id, err := c.ImportReferenceBaseline(context.Background(), "example.tar.gz", "Example")
+			if id != tc.wantID || (err != nil) != (tc.wantID == "") || posts != tc.wantPosts {
+				t.Fatalf("id=%q err=%v posts=%d", id, err, posts)
+			}
+		})
+	}
+}
+
+func TestGroupProxySettingsJSONUsesBodyOnly(t *testing.T) {
+	username, password := "example-user", "example-password"
+	for _, withCredentials := range []bool{true, false} {
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/v1/group/settings/proxy/settings" || r.Method != "POST" || r.URL.RawQuery != "" || r.Header.Get("Content-Type") != "application/json" {
+				t.Error("unexpected proxy request")
+			}
+			var body map[string]string
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Error(err)
+			}
+			user, hasUser := body["username"]
+			pass, hasPass := body["password"]
+			if hasUser != withCredentials || hasPass != withCredentials || (withCredentials && (pass != password || user != username)) {
+				t.Error("incorrect credential fields")
+			}
+			if body["groupid"] != "group-1" || body["server"] != "proxy.example" || body["port"] != "8080" || body["authentication"] != BoolInt(withCredentials) {
+				t.Error("incorrect proxy settings")
+			}
+			_, _ = io.WriteString(w, `{"error":"Success"}`)
+		}))
+		c, err := New(Config{URL: s.URL, APIKey: "test-key", GroupProxySettingsJSON: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if withCredentials {
+			err = c.SetGroupProxySettings(context.Background(), "group-1", "proxy.example", "8080", 1, &username, &password)
+		} else {
+			err = c.SetGroupProxySettings(context.Background(), "group-1", "proxy.example", "8080", 0, nil, nil)
+		}
+		s.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestGroupProcessSendsOneDocumentedRule(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			GroupID   string              `json:"groupid"`
+			Processes []map[string]string `json:"processes"`
+		}
+		if r.Method != "POST" || r.URL.Path != "/v1/group/process/add" || r.URL.RawQuery != "" || json.NewDecoder(r.Body).Decode(&body) != nil || body.GroupID != "group-1" || len(body.Processes) != 1 {
+			t.Error("unexpected process rule request")
+			return
+		}
+		rule := body.Processes[0]
+		if rule["process"] != "example" || rule["type"] != "pprocess" || rule["comment"] != "Example rule" {
+			t.Error("incorrect process fields")
+		}
+		_, _ = io.WriteString(w, `{"error":"Success"}`)
+	}))
+	defer s.Close()
+	c, err := New(Config{URL: s.URL, APIKey: "test-key"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.AddGroupProcess(context.Background(), "group-1", "example", "pprocess", "Example rule"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCategoryDeletionProtectsContents(t *testing.T) {
+	for _, tc := range []struct {
+		name, children, apps string
+		allow                bool
+	}{
+		{"empty", "[]", "[]", true},
+		{"subcategories", `[{"categoryid":"child","name":"Child"}]`, "[]", false},
+		{"unknown subcategories", "null", "[]", false},
+		{"assigned category", "[]", `[{"applicationid":"app","categoryid":"cat"}]`, false},
+		{"assigned subcategory", "[]", `[{"applicationid":"app","categoryid":"parent","subcategoryid":"cat"}]`, false},
+		{"older listing without provenance", "[]", `[{"applicationid":"app"}]`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			deletes, readsAfterDelete := 0, 0
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/v1/application/categories":
+					rows := `[{"categoryid":"cat","name":"Example","subcategories":` + tc.children + `}]`
+					if deletes > 0 {
+						rows = "[]"
+						readsAfterDelete++
+					}
+					_, _ = io.WriteString(w, `{"error":"Success","response":{"categories":`+rows+`}}`)
+				case "/v1/application":
+					_, _ = io.WriteString(w, `{"error":"Success","response":{"applications":`+tc.apps+`}}`)
+				case "/v1/application/categories/delete":
+					if r.URL.Query().Get("categoryid") != "cat" {
+						t.Error("wrong category ID")
+					}
+					deletes++
+					_, _ = io.WriteString(w, `{"error":"Success"}`)
+				default:
+					t.Error("unexpected request")
+				}
+			}))
+			defer s.Close()
+			c, err := New(Config{URL: s.URL, APIKey: "test-key"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = c.DeleteApplicationCategory(context.Background(), "cat")
+			if (err == nil) != tc.allow || (deletes == 1) != tc.allow || (readsAfterDelete == 1) != tc.allow {
+				t.Fatalf("err=%v deletes=%d verification reads=%d", err, deletes, readsAfterDelete)
+			}
+		})
+	}
+}
+
+func TestQueuedPackageDeletionPollsWithoutRepeatingWrite(t *testing.T) {
+	deletes, reads := 0, 0
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/baseline/delete":
+			deletes++
+			if r.URL.RawQuery != "baselineid=baseline" {
+				t.Error("unexpected delete parameters")
+			}
+			_, _ = io.WriteString(w, `{"error":"Success"}`)
+		case "/v1/baseline":
+			reads++
+			rows := "[]"
+			if reads == 1 {
+				rows = `[{"baselineid":"baseline","name":"Example"}]`
+			}
+			_, _ = io.WriteString(w, `{"error":"Success","response":{"baselines":`+rows+`}}`)
+		default:
+			t.Error("unexpected request")
+		}
+	}))
+	defer s.Close()
+	c, err := New(Config{URL: s.URL, APIKey: "test-key"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.DeleteBaseline(context.Background(), "baseline"); err != nil || deletes != 1 || reads != 2 {
+		t.Fatalf("err=%v deletes=%d reads=%d", err, deletes, reads)
+	}
+}

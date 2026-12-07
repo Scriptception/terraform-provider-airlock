@@ -1046,7 +1046,7 @@ func (r *hashMembershipResource) exportedHashes(ctx context.Context, targetID st
 	if err != nil {
 		return nil, err
 	}
-	return extractPackageSHA256s(raw)
+	return extractPackageSHA256s(raw, r.kind)
 }
 
 type repositoryHashResource struct{ configuredResource }
@@ -1065,8 +1065,8 @@ func (r *repositoryHashResource) Schema(_ context.Context, _ resource.SchemaRequ
 	resp.Schema = schema.Schema{Description: "Register a SHA256 hash in the Airlock repository. Airlock does not expose a safe delete operation or return path provenance during refresh.", Attributes: map[string]schema.Attribute{
 		"id":         schema.StringAttribute{Computed: true, Description: "SHA256 hash."},
 		"sha256":     schema.StringAttribute{Required: true, Description: "SHA256 hash.", PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()}},
-		"path":       optionalComputedCreateOnlyString("Create-time associated file path. This value is preserved from configuration and is not verified during refresh."),
-		"query_json": schema.StringAttribute{Computed: true, Description: "Hash query result JSON returned by Airlock."},
+		"path":       optionalComputedCreateOnlyString("Associated file path including the filename. Required for registration on 7.0.2 and 7.1.0. Older state and imports may omit it. Refresh preserves the recorded value."),
+		"query_json": schema.StringAttribute{Computed: true, Description: "SHA256, per-item result and package memberships as JSON. The hash key aliases sha256 for existing configurations."},
 	}}
 }
 func (r *repositoryHashResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -1138,14 +1138,7 @@ func (r *repositoryHashResource) readHash(ctx context.Context, model *repository
 		addError("Unable to query Airlock hash", err.Error())
 		return false
 	}
-	found := false
-	for _, result := range results {
-		if strings.EqualFold(result.Hash, model.SHA256.ValueString()) {
-			found = true
-			break
-		}
-	}
-	if !found {
+	if results[0].Result == "Fail (Not Found)" {
 		return false
 	}
 	b, err := json.Marshal(results)
@@ -1174,16 +1167,12 @@ func stringsFromSet(ctx context.Context, s types.Set) []string {
 	return out
 }
 
-func extractSHA256s(raw []byte) []string {
-	hashes, _ := extractPackageSHA256s(raw)
-	return hashes
-}
-
-func extractPackageSHA256s(raw []byte) ([]string, error) {
+func extractPackageSHA256s(raw []byte, kind string) ([]string, error) {
+	expectedRoot := map[string]string{"application": "AirlockCapture", "baseline": "BaseBuilderExport", "blocklist": "BlocklistExport"}[kind]
 	decoder := xml.NewDecoder(bytes.NewReader(raw))
 	var hashes []string
-	var shaText strings.Builder
-	shaDepth := 0
+	var sawRoot, sawResults, inResults bool
+	depth := 0
 	for {
 		token, err := decoder.Token()
 		if err == io.EOF {
@@ -1194,29 +1183,51 @@ func extractPackageSHA256s(raw []byte) ([]string, error) {
 		}
 		switch token := token.(type) {
 		case xml.StartElement:
-			if strings.EqualFold(token.Name.Local, "sha256") {
-				shaDepth++
-				shaText.Reset()
+			if depth == 0 {
+				if sawRoot || token.Name.Local != expectedRoot {
+					return nil, fmt.Errorf("unexpected root in %s package export", kind)
+				}
+				sawRoot = true
 			}
-			for _, attribute := range token.Attr {
-				if strings.EqualFold(attribute.Name.Local, "sha256") {
-					hashes = append(hashes, attribute.Value)
+			if depth == 1 && token.Name.Local == "ResultsSection" {
+				if sawResults {
+					return nil, fmt.Errorf("duplicate ResultsSection in %s package export", kind)
+				}
+				sawResults, inResults = true, true
+			}
+			if inResults {
+				for _, attribute := range token.Attr {
+					if strings.EqualFold(attribute.Name.Local, "sha256") {
+						hashes = append(hashes, attribute.Value)
+					}
+				}
+				if strings.EqualFold(token.Name.Local, "sha256") {
+					var value string
+					if err := decoder.DecodeElement(&value, &token); err != nil {
+						return nil, fmt.Errorf("decode Airlock package hash: %w", err)
+					}
+					hashes = append(hashes, value)
+					continue
 				}
 			}
-		case xml.CharData:
-			if shaDepth > 0 {
-				shaText.Write([]byte(token))
-			}
+			depth++
 		case xml.EndElement:
-			if strings.EqualFold(token.Name.Local, "sha256") && shaDepth > 0 {
-				hashes = append(hashes, shaText.String())
-				shaDepth--
-				shaText.Reset()
+			depth--
+			if depth == 1 {
+				inResults = false
+			}
+		case xml.CharData:
+			if depth == 0 && len(bytes.TrimSpace(token)) != 0 {
+				return nil, fmt.Errorf("unexpected text outside %s package export", kind)
 			}
 		}
 	}
+	if !sawResults {
+		return nil, fmt.Errorf("missing ResultsSection in %s package export", kind)
+	}
 	return normalizeHashes(hashes)
 }
+
 func normalizeHashes(hashes []string) ([]string, error) {
 	seen := make(map[string]struct{}, len(hashes))
 	for _, hash := range hashes {
@@ -1287,36 +1298,6 @@ func hashesSubset(available, wanted []string) bool {
 	}
 	for _, hash := range normalizedWanted {
 		if !found[hash] {
-			return false
-		}
-	}
-	return true
-}
-
-func hashesBelong(results []client.HashQueryResult, kind, targetID string, hashes []string) bool {
-	found := make(map[string]bool, len(hashes))
-	for _, result := range results {
-		matches := false
-		switch kind {
-		case "application":
-			for _, item := range result.Data.Applications {
-				matches = matches || item.ApplicationID == targetID
-			}
-		case "baseline":
-			for _, item := range result.Data.Baselines {
-				matches = matches || item.BaselineID == targetID
-			}
-		case "blocklist":
-			for _, item := range result.Data.Blocklists {
-				matches = matches || item.BlocklistID == targetID
-			}
-		}
-		if matches {
-			found[strings.ToLower(result.Hash)] = true
-		}
-	}
-	for _, hash := range hashes {
-		if !found[strings.ToLower(hash)] {
 			return false
 		}
 	}

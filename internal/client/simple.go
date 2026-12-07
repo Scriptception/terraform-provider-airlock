@@ -2,11 +2,15 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/url"
+	"time"
 )
 
 type application struct {
+	CategoryID    string `json:"categoryid,omitempty"`
+	SubcategoryID string `json:"subcategoryid,omitempty"`
 	ApplicationID string `json:"applicationid"`
 	Name          string `json:"name"`
 	Version       string `json:"version"`
@@ -53,18 +57,40 @@ type Agent struct {
 	Username      string `json:"username"`
 }
 
-func (c *Client) ListApplications(ctx context.Context) ([]Named, error) {
-	var out struct {
-		Applications []application `json:"applications"`
-	}
-	if err := c.Post(ctx, "/v1/application", nil, nil, &out); err != nil {
+// Airlock may return a null list when there are no matches. A missing key
+// indicates an incomplete response and must not remove resources from state.
+func postList[T any](ctx context.Context, c *Client, path string, params url.Values, body any, key string) ([]T, error) {
+	var response map[string]json.RawMessage
+	if err := c.Post(ctx, path, params, body, &response); err != nil {
 		return nil, err
 	}
-	items := make([]Named, 0, len(out.Applications))
-	for _, a := range out.Applications {
-		items = append(items, Named{ID: a.ApplicationID, Name: a.Name, Attrs: map[string]string{"version": a.Version}})
+	raw, ok := response[key]
+	if !ok {
+		return nil, fmt.Errorf("airlock: POST %s omitted %s", path, key)
 	}
-	return sortNamed(items), nil
+	var items []T
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return nil, fmt.Errorf("airlock: decode %s in %s: %w", key, path, err)
+	}
+	return items, nil
+}
+
+func (c *Client) ListApplications(ctx context.Context) ([]Named, error) {
+	list, err := postList[application](ctx, c, "/v1/application", nil, nil, "applications")
+	if err != nil {
+		return nil, err
+	}
+	items := make([]Named, 0, len(list))
+	for _, a := range list {
+		attrs := map[string]string{"version": a.Version}
+		if a.SubcategoryID != "" {
+			attrs["category_id"] = a.SubcategoryID
+		} else if a.CategoryID != "" {
+			attrs["category_id"] = a.CategoryID
+		}
+		items = append(items, Named{ID: a.ApplicationID, Name: a.Name, Attrs: attrs})
+	}
+	return sortedInventory(items)
 }
 
 func (c *Client) CreateApplication(ctx context.Context, name, version, categoryID string) (string, error) {
@@ -75,7 +101,7 @@ func (c *Client) CreateApplication(ctx context.Context, name, version, categoryI
 	var out struct {
 		ApplicationID string `json:"applicationid"`
 	}
-	if err := c.Post(ctx, "/v1/application/new", Values("name", name, "version", version, "categoryid", categoryID), nil, &out); err != nil {
+	if err := c.post(ctx, "/v1/application/new", Values("name", name, "version", version, "categoryid", categoryID), nil, &out, true); err != nil {
 		return "", err
 	}
 	if out.ApplicationID != "" {
@@ -88,14 +114,16 @@ func (c *Client) CreateApplication(ctx context.Context, name, version, categoryI
 	return createdNamedID(before, items, name, map[string]string{"version": version})
 }
 func (c *Client) DeleteApplication(ctx context.Context, id string) error {
-	return c.Post(ctx, "/v1/application/delete", Values("applicationid", id), nil, nil)
+	return c.deleteAndWait(ctx, "/v1/application/delete", "applicationid", id, c.ListApplications)
 }
 
 func (c *Client) ListApplicationCategories(ctx context.Context) ([]Named, error) {
-	var out struct {
-		Categories []category `json:"categories"`
-	}
-	if err := c.Post(ctx, "/v1/application/categories", nil, nil, &out); err != nil {
+	return c.listApplicationCategories(ctx, "")
+}
+
+func (c *Client) listApplicationCategories(ctx context.Context, deletingID string) ([]Named, error) {
+	list, err := postList[category](ctx, c, "/v1/application/categories", nil, nil, "categories")
+	if err != nil {
 		return nil, err
 	}
 	var items []Named
@@ -106,10 +134,13 @@ func (c *Client) ListApplicationCategories(ctx context.Context) ([]Named, error)
 			walk(sub, cat.CategoryID)
 		}
 	}
-	for _, cat := range out.Categories {
+	for _, cat := range list {
+		if deletingID != "" && cat.CategoryID == deletingID && cat.Subcategories == nil {
+			return nil, fmt.Errorf("airlock: cannot verify the subcategories of the category to delete")
+		}
 		walk(cat, "")
 	}
-	return sortNamed(items), nil
+	return sortedInventory(items)
 }
 func (c *Client) CreateApplicationCategory(ctx context.Context, name, parentID string) (string, error) {
 	before, err := c.ListApplicationCategories(ctx)
@@ -119,7 +150,7 @@ func (c *Client) CreateApplicationCategory(ctx context.Context, name, parentID s
 	var out struct {
 		SubcategoryID string `json:"subcategoryid"`
 	}
-	if err := c.Post(ctx, "/v1/application/categories/new", Values("name", name, "categoryid", parentID), nil, &out); err != nil {
+	if err := c.post(ctx, "/v1/application/categories/new", Values("name", name, "categoryid", parentID), nil, &out, true); err != nil {
 		return "", err
 	}
 	if out.SubcategoryID != "" {
@@ -132,21 +163,43 @@ func (c *Client) CreateApplicationCategory(ctx context.Context, name, parentID s
 	return createdNamedID(before, items, name, map[string]string{"parent_category_id": parentID})
 }
 func (c *Client) DeleteApplicationCategory(ctx context.Context, id string) error {
-	return c.Post(ctx, "/v1/application/categories/delete", Values("categoryid", id), nil, nil)
+	categories, err := c.listApplicationCategories(ctx, id)
+	if err != nil {
+		return err
+	}
+	if _, present := FindByID(categories, id); !present {
+		return nil
+	}
+	for _, category := range categories {
+		if category.Attrs["parent_category_id"] == id {
+			return fmt.Errorf("airlock: deleting this category would also delete its subcategories")
+		}
+	}
+	apps, err := c.ListApplications(ctx)
+	if err != nil {
+		return err
+	}
+	for _, app := range apps {
+		switch app.Attrs["category_id"] {
+		case "":
+			return fmt.Errorf("airlock: application listing omitted category provenance; cannot verify that the category is empty")
+		case id:
+			return fmt.Errorf("airlock: deleting this category would also delete an allowlist")
+		}
+	}
+	return c.deleteAndWait(ctx, "/v1/application/categories/delete", "categoryid", id, c.ListApplicationCategories)
 }
 
 func (c *Client) ListBaselines(ctx context.Context) ([]Named, error) {
-	var out struct {
-		Baselines []baseline `json:"baselines"`
-	}
-	if err := c.Post(ctx, "/v1/baseline", nil, nil, &out); err != nil {
+	list, err := postList[baseline](ctx, c, "/v1/baseline", nil, nil, "baselines")
+	if err != nil {
 		return nil, err
 	}
-	items := make([]Named, 0, len(out.Baselines))
-	for _, b := range out.Baselines {
+	items := make([]Named, 0, len(list))
+	for _, b := range list {
 		items = append(items, Named{ID: b.BaselineID, Name: b.Name})
 	}
-	return sortNamed(items), nil
+	return sortedInventory(items)
 }
 func (c *Client) CreateBaseline(ctx context.Context, name string) (string, error) {
 	before, err := c.ListBaselines(ctx)
@@ -156,7 +209,7 @@ func (c *Client) CreateBaseline(ctx context.Context, name string) (string, error
 	var out struct {
 		BaselineID string `json:"baselineid"`
 	}
-	if err := c.Post(ctx, "/v1/baseline/new", Values("name", name), nil, &out); err != nil {
+	if err := c.post(ctx, "/v1/baseline/new", Values("name", name), nil, &out, true); err != nil {
 		return "", err
 	}
 	if out.BaselineID != "" {
@@ -169,21 +222,19 @@ func (c *Client) CreateBaseline(ctx context.Context, name string) (string, error
 	return createdNamedID(before, items, name, nil)
 }
 func (c *Client) DeleteBaseline(ctx context.Context, id string) error {
-	return c.Post(ctx, "/v1/baseline/delete", Values("baselineid", id), nil, nil)
+	return c.deleteAndWait(ctx, "/v1/baseline/delete", "baselineid", id, c.ListBaselines)
 }
 
 func (c *Client) ListBlocklists(ctx context.Context) ([]Named, error) {
-	var out struct {
-		Blocklists []blocklist `json:"blocklists"`
-	}
-	if err := c.Post(ctx, "/v1/blocklist", nil, nil, &out); err != nil {
+	list, err := postList[blocklist](ctx, c, "/v1/blocklist", nil, nil, "blocklists")
+	if err != nil {
 		return nil, err
 	}
-	items := make([]Named, 0, len(out.Blocklists))
-	for _, b := range out.Blocklists {
+	items := make([]Named, 0, len(list))
+	for _, b := range list {
 		items = append(items, Named{ID: b.BlocklistID, Name: b.Name})
 	}
-	return sortNamed(items), nil
+	return sortedInventory(items)
 }
 func (c *Client) CreateBlocklist(ctx context.Context, name string) (string, error) {
 	before, err := c.ListBlocklists(ctx)
@@ -193,7 +244,7 @@ func (c *Client) CreateBlocklist(ctx context.Context, name string) (string, erro
 	var out struct {
 		BlocklistID string `json:"blocklistid"`
 	}
-	if err := c.Post(ctx, "/v1/blocklist/new", Values("name", name), nil, &out); err != nil {
+	if err := c.post(ctx, "/v1/blocklist/new", Values("name", name), nil, &out, true); err != nil {
 		return "", err
 	}
 	if out.BlocklistID != "" {
@@ -206,21 +257,19 @@ func (c *Client) CreateBlocklist(ctx context.Context, name string) (string, erro
 	return createdNamedID(before, items, name, nil)
 }
 func (c *Client) DeleteBlocklist(ctx context.Context, id string) error {
-	return c.Post(ctx, "/v1/blocklist/delete", Values("blocklistid", id), nil, nil)
+	return c.deleteAndWait(ctx, "/v1/blocklist/delete", "blocklistid", id, c.ListBlocklists)
 }
 
 func (c *Client) ListGroups(ctx context.Context) ([]Named, error) {
-	var out struct {
-		Groups []group `json:"groups"`
-	}
-	if err := c.Post(ctx, "/v1/group", nil, nil, &out); err != nil {
+	list, err := postList[group](ctx, c, "/v1/group", nil, nil, "groups")
+	if err != nil {
 		return nil, err
 	}
-	items := make([]Named, 0, len(out.Groups))
-	for _, g := range out.Groups {
+	items := make([]Named, 0, len(list))
+	for _, g := range list {
 		items = append(items, Named{ID: g.GroupID, Name: g.Name, Attrs: map[string]string{"parent": g.Parent, "hidden": IntString(int64(g.Hidden))}})
 	}
-	return sortNamed(items), nil
+	return sortedInventory(items)
 }
 func (c *Client) CreateGroup(ctx context.Context, name, parent string, hidden bool) (string, error) {
 	before, err := c.ListGroups(ctx)
@@ -249,17 +298,11 @@ func (c *Client) ListAgents(ctx context.Context) ([]Named, error) {
 	for _, a := range agents {
 		items = append(items, a.Named())
 	}
-	return sortNamed(items), nil
+	return sortedInventory(items)
 }
 
 func (c *Client) FindAgents(ctx context.Context, params url.Values) ([]Agent, error) {
-	var out struct {
-		Agents []Agent `json:"agents"`
-	}
-	if err := c.Post(ctx, "/v1/agent/find", params, nil, &out); err != nil {
-		return nil, err
-	}
-	return out.Agents, nil
+	return postList[Agent](ctx, c, "/v1/agent/find", params, nil, "agents")
 }
 
 func (c *Client) GetAgent(ctx context.Context, agentID string) (Agent, bool, error) {
@@ -328,4 +371,39 @@ func namedAttrsMatch(item Named, attrs map[string]string) bool {
 		}
 	}
 	return true
+}
+
+// Acknowledgement can precede deletion. Only retry the inventory read.
+func (c *Client) deleteAndWait(ctx context.Context, path, key, id string, list func(context.Context) ([]Named, error)) error {
+	if err := c.Post(ctx, path, Values(key, id), nil, nil); err != nil {
+		return err
+	}
+	err := c.waitForInventory(ctx, func(ctx context.Context) (bool, error) {
+		items, err := list(ctx)
+		if err != nil {
+			return false, err
+		}
+		_, present := FindByID(items, id)
+		return !present, nil
+	})
+	if err != nil {
+		return fmt.Errorf("airlock: deletion acknowledged but removal was not confirmed by the inventory: %w", err)
+	}
+	return nil
+}
+
+func (c *Client) waitForInventory(ctx context.Context, check func(context.Context) (bool, error)) error {
+	ctx, cancel := context.WithTimeout(ctx, c.httpClient.Timeout)
+	defer cancel()
+	for {
+		done, err := check(ctx)
+		if done || err != nil {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
 }

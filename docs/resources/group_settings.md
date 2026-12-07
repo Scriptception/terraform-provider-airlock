@@ -3,12 +3,12 @@
 page_title: "airlock_group_settings Resource - airlock"
 subcategory: ""
 description: |-
-  Read the complete durable settings for an Airlock policy group and reconcile the settings with verified granular write contracts. Unsupported setting differences are rejected before any write. Relationship and server-computed policy fields are managed by other resources or omitted. Destroy removes Terraform state only and does not reset live group settings.
+  Read the supported settings for an Airlock policy group and reconcile the settings with verified granular write contracts. Unsupported setting differences are rejected before any write. Relationship and server-computed policy fields are managed by other resources or omitted. Destroy removes Terraform state only and does not reset live group settings.
 ---
 
 # airlock_group_settings (Resource)
 
-Read the complete durable settings for an Airlock policy group and reconcile the settings with verified granular write contracts. Unsupported setting differences are rejected before any write. Relationship and server-computed policy fields are managed by other resources or omitted. Destroy removes Terraform state only and does not reset live group settings.
+Read the supported settings for an Airlock policy group and reconcile the settings with verified granular write contracts. Unsupported setting differences are rejected before any write. Relationship and server-computed policy fields are managed by other resources or omitted. Destroy removes Terraform state only and does not reset live group settings.
 
 ## Example Usage
 

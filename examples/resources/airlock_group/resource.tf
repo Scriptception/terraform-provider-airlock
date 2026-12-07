@@ -1,4 +1,4 @@
 resource "airlock_group" "example" {
-  name   = "tf-example-group"
+  name   = "Example Group"
   hidden = false
 }
