@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.1
+
+- Update the Go toolchain to 1.26.12 and networking dependencies to address reachable Go advisories.
+
+- Reject a mismatched or invalid `groupid` in raw group policy responses before saving policy data or reconciling group settings. Responses that omit the field retain their previous behaviour.
+
 ## 0.3.0
 
 - Audited all 130 POST routes in Airlock Digital’s public 7.1.0 collection, including changes since the 6.1.4+, 7.0.1 and 7.0.2+ references.

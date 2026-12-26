@@ -33,8 +33,17 @@ func (c *Client) GetGroupPolicyRaw(ctx context.Context, groupID string, includeA
 	if includeAgenticDetails {
 		params.Set("include_agentic_details", "true")
 	}
-	err := c.Post(ctx, "/v1/group/policies", params, nil, &out)
-	return out, err
+	if err := c.Post(ctx, "/v1/group/policies", params, nil, &out); err != nil {
+		return nil, err
+	}
+	// Preserve responses without a groupid, but never use a different group's policy.
+	if value, present := out["groupid"]; present {
+		id, ok := value.(string)
+		if !ok || id == "" || id != groupID {
+			return nil, fmt.Errorf("airlock: group/policies did not return the requested group ID")
+		}
+	}
+	return out, nil
 }
 
 func (c *Client) SetGroupAuditMode(ctx context.Context, groupID string, auditMode int64) error {

@@ -214,6 +214,7 @@ The version column gives the earliest reference **in this comparison** containin
 
 ## Resource semantics
 
+- Raw group policy reads for `airlock_group_policy` and `airlock_group_settings` check the top-level `groupid` when present. An empty, non-string or mismatched ID stops the read before the policy is used. Responses without this field retain their previous behaviour.
 - `airlock_group_settings` reads its supported Airlock group policy settings through typed attributes. It writes only audit mode, script control, poll time, PowerShell lockdown, proxy configuration, notifications, reflection, and communication-list settings using verified granular contracts. Unsupported differences and agent stop-code changes fail before any mutation. Proxy passwords are write-only with an explicit version trigger. Destroy removes Terraform state only and does not reset the live settings.
 - `airlock_application_hashes` and `airlock_blocklist_hashes` each manage the complete hash set for one package. Use one resource per package.
 - `airlock_baseline_hashes` is additive. It does not remove baseline or reference baseline content managed outside that resource.

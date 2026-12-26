@@ -132,9 +132,15 @@ func TestGroupPolicyReadOptionsAndState(t *testing.T) {
 		wantErr  bool
 	}{
 		{"legacy", types.BoolNull(), `"groupid":"group"`, false},
+		{"omitted identity", types.BoolNull(), `"settings":{}`, false},
 		{"explicit false", types.BoolValue(false), `"groupid":"group"`, false},
 		{"details", types.BoolValue(true), `"groupid":"group","agentic":{}`, false},
 		{"details unavailable", types.BoolValue(true), `"groupid":"group"`, true},
+		{"wrong group", types.BoolNull(), `"groupid":"other"`, true},
+		{"wrong group with details", types.BoolValue(true), `"groupid":"other","agentic":{}`, true},
+		{"empty identity", types.BoolValue(false), `"groupid":""`, true},
+		{"null identity", types.BoolNull(), `"groupid":null`, true},
+		{"numeric identity", types.BoolNull(), `"groupid":123`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := NewGroupPolicyDataSource().(*jsonDataSource)
@@ -159,16 +165,54 @@ func TestGroupPolicyReadOptionsAndState(t *testing.T) {
 			if resp.Diagnostics.HasError() != tc.wantErr {
 				t.Fatal(resp.Diagnostics)
 			}
-			if tc.wantErr {
-				return
-			}
 			var payload types.String
 			if diags := resp.State.GetAttribute(ctx, pathRoot("items_json"), &payload); diags.HasError() {
 				t.Fatal(diags)
+			}
+			if tc.wantErr {
+				if !payload.IsNull() {
+					t.Error("invalid policy entered state")
+				}
+				return
 			}
 			if strings.Contains(payload.ValueString(), "example-secret") || strings.Count(payload.ValueString(), "[REDACTED]") != 2 || strings.Contains(payload.ValueString(), `"agentic"`) != tc.flag.ValueBool() {
 				t.Errorf("unexpected state %s", payload)
 			}
 		})
+	}
+}
+
+func TestGroupSettingsRejectsMismatchedPolicyBeforeWrite(t *testing.T) {
+	ctx := context.Background()
+	r := NewGroupSettingsResource().(*groupSettingsResource)
+	r.client = mockAPI(t, func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != "POST" || req.URL.Path != "/v1/group/policies" || req.URL.Query().Get("groupid") != "group" {
+			t.Error("expected only a policy read for the requested group")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		policy := map[string]any{
+			"groupid":  "other",
+			"settings": completeLiveGroupSettings(zeroGroupSettingsModel("other")),
+		}
+		if err := json.NewEncoder(w).Encode(map[string]any{"error": "Success", "response": policy}); err != nil {
+			t.Error(err)
+		}
+	})
+
+	// A valid settings payload for the wrong group would otherwise trigger a poll time write.
+	model := zeroGroupSettingsModel("group")
+	model.PollTime = types.Int64Value(300)
+	input := tfsdk.State{Schema: groupSettingsSchema()}
+	if diags := input.Set(ctx, &model); diags.HasError() {
+		t.Fatal(diags)
+	}
+	resp := &resource.CreateResponse{State: tfsdk.State{Schema: input.Schema}}
+	r.Create(ctx, resource.CreateRequest{
+		Plan:   tfsdk.Plan{Schema: input.Schema, Raw: input.Raw},
+		Config: tfsdk.Config{Schema: input.Schema, Raw: input.Raw},
+	}, resp)
+	if !resp.Diagnostics.HasError() || !strings.Contains(resp.Diagnostics[0].Detail(), "requested group ID") {
+		t.Fatalf("expected a group identity error, got %v", resp.Diagnostics)
 	}
 }
