@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.3.1
+
+- Update the Go toolchain to 1.26.12 and networking dependencies to address reachable Go advisories.
 
 - Reject a mismatched or invalid `groupid` in raw group policy responses before saving policy data or reconciling group settings. Responses that omit the field retain their previous behaviour.
 
