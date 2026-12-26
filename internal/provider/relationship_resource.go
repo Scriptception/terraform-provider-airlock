@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -13,7 +14,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
-	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/Scriptception/terraform-provider-airlock/internal/client"
@@ -68,8 +68,8 @@ func (r *relResource) Configure(_ context.Context, req resource.ConfigureRequest
 	r.client = c
 }
 func (r *relResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
-	plan, diags := r.relFromAttributes(ctx, req.Plan.GetAttribute)
-	resp.Diagnostics.Append(diags...)
+	var plan relModel
+	resp.Diagnostics.Append(r.mapAttributes(ctx, &plan, req.Plan.GetAttribute)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -90,11 +90,11 @@ func (r *relResource) Create(ctx context.Context, req resource.CreateRequest, re
 		plan = verified
 	}
 	plan.ID = types.StringValue(r.spec.ID(plan))
-	resp.Diagnostics.Append(r.setRelState(ctx, &resp.State, plan)...)
+	resp.Diagnostics.Append(r.mapAttributes(ctx, &plan, resp.State.SetAttribute)...)
 }
 func (r *relResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
-	state, diags := r.relFromAttributes(ctx, req.State.GetAttribute)
-	resp.Diagnostics.Append(diags...)
+	var state relModel
+	resp.Diagnostics.Append(r.mapAttributes(ctx, &state, req.State.GetAttribute)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -109,14 +109,14 @@ func (r *relResource) Read(ctx context.Context, req resource.ReadRequest, resp *
 			return
 		}
 		next.ID = types.StringValue(r.spec.ID(next))
-		resp.Diagnostics.Append(r.setRelState(ctx, &resp.State, next)...)
+		resp.Diagnostics.Append(r.mapAttributes(ctx, &next, resp.State.SetAttribute)...)
 		return
 	}
-	resp.Diagnostics.Append(r.setRelState(ctx, &resp.State, state)...)
+	resp.Diagnostics.Append(r.mapAttributes(ctx, &state, resp.State.SetAttribute)...)
 }
 func (r *relResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	plan, diags := r.relFromAttributes(ctx, req.Plan.GetAttribute)
-	resp.Diagnostics.Append(diags...)
+	var plan relModel
+	resp.Diagnostics.Append(r.mapAttributes(ctx, &plan, req.Plan.GetAttribute)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -137,11 +137,11 @@ func (r *relResource) Update(ctx context.Context, req resource.UpdateRequest, re
 		plan = verified
 	}
 	plan.ID = types.StringValue(r.spec.ID(plan))
-	resp.Diagnostics.Append(r.setRelState(ctx, &resp.State, plan)...)
+	resp.Diagnostics.Append(r.mapAttributes(ctx, &plan, resp.State.SetAttribute)...)
 }
 func (r *relResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
-	state, diags := r.relFromAttributes(ctx, req.State.GetAttribute)
-	resp.Diagnostics.Append(diags...)
+	var state relModel
+	resp.Diagnostics.Append(r.mapAttributes(ctx, &state, req.State.GetAttribute)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -149,67 +149,26 @@ func (r *relResource) Delete(ctx context.Context, req resource.DeleteRequest, re
 		resp.Diagnostics.AddError("Unable to delete Airlock "+r.spec.TypeName, err.Error())
 	}
 }
-func (r *relResource) relFromAttributes(ctx context.Context, get attrGetter) (relModel, diag.Diagnostics) {
-	var out relModel
+
+// mapAttributes uses the same fields for plan and state reads and state writes.
+// GetAttribute fills the pointers, and SetAttribute reads their Terraform values.
+func (r *relResource) mapAttributes(ctx context.Context, m *relModel, apply func(context.Context, path.Path, any) diag.Diagnostics) diag.Diagnostics {
 	var diags diag.Diagnostics
-	diags.Append(readStringAttr(ctx, get, "id", &out.ID)...)
-	if r.hasAttr("group_id") {
-		diags.Append(readStringAttr(ctx, get, "group_id", &out.GroupID)...)
+	field := func(name string, value attr.Value) {
+		if _, declared := r.spec.Attrs[name]; declared || name == "id" {
+			diags.Append(apply(ctx, pathRoot(name), value)...)
+		}
 	}
-	if r.hasAttr("target_id") {
-		diags.Append(readStringAttr(ctx, get, "target_id", &out.TargetID)...)
-	}
-	if r.hasAttr("value") {
-		diags.Append(readStringAttr(ctx, get, "value", &out.Value)...)
-	}
-	if r.hasAttr("type") {
-		diags.Append(readStringAttr(ctx, get, "type", &out.Type)...)
-	}
-	if r.hasAttr("comment") {
-		diags.Append(readStringAttr(ctx, get, "comment", &out.Comment)...)
-	}
-	if r.hasAttr("audit") {
-		diags.Append(readBoolAttr(ctx, get, "audit", &out.Audit)...)
-	}
-	return out, diags
-}
-func (r *relResource) setRelState(ctx context.Context, state *tfsdk.State, m relModel) diag.Diagnostics {
-	var diags diag.Diagnostics
-	diags.Append(state.SetAttribute(ctx, pathRoot("id"), m.ID)...)
-	if r.hasAttr("group_id") {
-		diags.Append(state.SetAttribute(ctx, pathRoot("group_id"), m.GroupID)...)
-	}
-	if r.hasAttr("target_id") {
-		diags.Append(state.SetAttribute(ctx, pathRoot("target_id"), m.TargetID)...)
-	}
-	if r.hasAttr("value") {
-		diags.Append(state.SetAttribute(ctx, pathRoot("value"), m.Value)...)
-	}
-	if r.hasAttr("type") {
-		diags.Append(state.SetAttribute(ctx, pathRoot("type"), m.Type)...)
-	}
-	if r.hasAttr("comment") {
-		diags.Append(state.SetAttribute(ctx, pathRoot("comment"), m.Comment)...)
-	}
-	if r.hasAttr("audit") {
-		diags.Append(state.SetAttribute(ctx, pathRoot("audit"), m.Audit)...)
-	}
+	field("id", &m.ID)
+	field("group_id", &m.GroupID)
+	field("target_id", &m.TargetID)
+	field("value", &m.Value)
+	field("type", &m.Type)
+	field("comment", &m.Comment)
+	field("audit", &m.Audit)
 	return diags
 }
-func (r *relResource) hasAttr(name string) bool {
-	_, ok := r.spec.Attrs[name]
-	return ok
-}
 
-type attrGetter func(context.Context, path.Path, interface{}) diag.Diagnostics
-
-func readStringAttr(ctx context.Context, get attrGetter, name string, target *types.String) diag.Diagnostics {
-	return get(ctx, pathRoot(name), target)
-}
-
-func readBoolAttr(ctx context.Context, get attrGetter, name string, target *types.Bool) diag.Diagnostics {
-	return get(ctx, pathRoot(name), target)
-}
 func (r *relResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	if r.spec.Import != nil {
 		r.spec.Import(ctx, req, resp)
