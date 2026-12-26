@@ -4,20 +4,18 @@ import (
 	"context"
 	"testing"
 
-	"github.com/hashicorp/terraform-plugin-framework/diag"
-	"github.com/hashicorp/terraform-plugin-framework/path"
-	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
 )
 
 func TestRelationshipResourcesReadOnlySchemaAttributes(t *testing.T) {
+	ctx := context.Background()
 	tests := []struct {
-		name    string
-		res     resourceWithRelationships
-		attrs   map[string]any
-		want    relModel
-		missing []string
+		name  string
+		res   *relResource
+		attrs map[string]any
+		want  relModel
 	}{
 		{
 			name:  "application policy",
@@ -26,16 +24,34 @@ func TestRelationshipResourcesReadOnlySchemaAttributes(t *testing.T) {
 			want:  relModel{ID: types.StringValue("g:a"), GroupID: types.StringValue("g"), TargetID: types.StringValue("a")},
 		},
 		{
+			name:  "baseline policy",
+			res:   NewGroupBaselinePolicyResource().(*relResource),
+			attrs: map[string]any{"id": "g:base", "group_id": "g", "target_id": "base"},
+			want:  relModel{ID: types.StringValue("g:base"), GroupID: types.StringValue("g"), TargetID: types.StringValue("base")},
+		},
+		{
 			name:  "blocklist policy",
 			res:   NewGroupBlocklistPolicyResource().(*relResource),
 			attrs: map[string]any{"id": "g:b", "group_id": "g", "target_id": "b", "audit": true},
 			want:  relModel{ID: types.StringValue("g:b"), GroupID: types.StringValue("g"), TargetID: types.StringValue("b"), Audit: types.BoolValue(true)},
 		},
 		{
+			name:  "planned blocklist with unknown audit",
+			res:   NewGroupBlocklistPolicyResource().(*relResource),
+			attrs: map[string]any{"id": types.StringUnknown(), "group_id": "g", "target_id": "b", "audit": types.BoolUnknown()},
+			want:  relModel{ID: types.StringUnknown(), GroupID: types.StringValue("g"), TargetID: types.StringValue("b"), Audit: types.BoolUnknown()},
+		},
+		{
 			name:  "path",
 			res:   NewGroupPathResource().(*relResource),
 			attrs: map[string]any{"id": "g:C:\\Tools\\*", "group_id": "g", "value": "C:\\Tools\\*", "comment": "trusted"},
 			want:  relModel{ID: types.StringValue("g:C:\\Tools\\*"), GroupID: types.StringValue("g"), Value: types.StringValue("C:\\Tools\\*"), Comment: types.StringValue("trusted")},
+		},
+		{
+			name:  "path with null comment",
+			res:   NewGroupPathResource().(*relResource),
+			attrs: map[string]any{"id": "g:path", "group_id": "g", "value": "path", "comment": types.StringNull()},
+			want:  relModel{ID: types.StringValue("g:path"), GroupID: types.StringValue("g"), Value: types.StringValue("path"), Comment: types.StringNull()},
 		},
 		{
 			name:  "process",
@@ -53,11 +69,31 @@ func TestRelationshipResourcesReadOnlySchemaAttributes(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, diags := tt.res.relFromAttributes(context.Background(), fakeAttrGetter(t, tt.attrs))
-			if diags.HasError() {
-				t.Fatalf("unexpected diagnostics: %v", diags)
+			schema := schemaForResourceTest(t, tt.res)
+			if len(schema.Attributes) != len(tt.attrs) {
+				t.Fatalf("schema has %d attributes, want %d", len(schema.Attributes), len(tt.attrs))
 			}
-			assertRelModel(t, got, tt.want)
+			empty := tftypes.NewValue(schema.Type().TerraformType(ctx), nil)
+			plan := tfsdk.Plan{Schema: schema, Raw: empty}
+			for name, value := range tt.attrs {
+				if diags := plan.SetAttribute(ctx, pathRoot(name), value); diags.HasError() {
+					t.Fatalf("set plan attribute %q: %v", name, diags)
+				}
+			}
+
+			var got relModel
+			diags := tt.res.mapAttributes(ctx, &got, plan.GetAttribute)
+			if diags.HasError() || got != tt.want {
+				t.Fatalf("read plan: got %#v, want %#v, diagnostics: %v", got, tt.want, diags)
+			}
+
+			state := tfsdk.State{Schema: schema, Raw: empty}
+			if diags := tt.res.mapAttributes(ctx, &tt.want, state.SetAttribute); diags.HasError() {
+				t.Fatalf("write state: %v", diags)
+			}
+			if !state.Raw.Equal(plan.Raw) {
+				t.Fatalf("state: got %s, want %s", state.Raw, plan.Raw)
+			}
 		})
 	}
 }
@@ -65,15 +101,13 @@ func TestRelationshipResourcesReadOnlySchemaAttributes(t *testing.T) {
 func TestRelationshipStateWriterUpdatesResponseState(t *testing.T) {
 	ctx := context.Background()
 	resourceImpl := NewGroupBlocklistPolicyResource().(*relResource)
-	var schemaResp resource.SchemaResponse
-	resourceImpl.Schema(ctx, resource.SchemaRequest{}, &schemaResp)
 	type blocklistRelationshipState struct {
 		ID       types.String `tfsdk:"id"`
 		GroupID  types.String `tfsdk:"group_id"`
 		TargetID types.String `tfsdk:"target_id"`
 		Audit    types.Bool   `tfsdk:"audit"`
 	}
-	state := tfsdk.State{Schema: schemaResp.Schema}
+	state := tfsdk.State{Schema: schemaForResourceTest(t, resourceImpl)}
 	if diags := state.Set(ctx, &blocklistRelationshipState{
 		ID: types.StringUnknown(), GroupID: types.StringValue("group-1"),
 		TargetID: types.StringValue("blocklist-1"), Audit: types.BoolUnknown(),
@@ -84,7 +118,7 @@ func TestRelationshipStateWriterUpdatesResponseState(t *testing.T) {
 		ID: types.StringValue("group-1:blocklist-1"), GroupID: types.StringValue("group-1"),
 		TargetID: types.StringValue("blocklist-1"), Audit: types.BoolValue(true),
 	}
-	if diags := resourceImpl.setRelState(ctx, &state, want); diags.HasError() {
+	if diags := resourceImpl.mapAttributes(ctx, &want, state.SetAttribute); diags.HasError() {
 		t.Fatalf("set relationship state: %v", diags)
 	}
 	var got blocklistRelationshipState
@@ -93,52 +127,5 @@ func TestRelationshipStateWriterUpdatesResponseState(t *testing.T) {
 	}
 	if got.ID.ValueString() != want.ID.ValueString() || !got.Audit.ValueBool() {
 		t.Fatalf("state was not updated: %#v", got)
-	}
-}
-
-type resourceWithRelationships interface {
-	relFromAttributes(context.Context, attrGetter) (relModel, diag.Diagnostics)
-}
-
-func fakeAttrGetter(t *testing.T, attrs map[string]any) attrGetter {
-	t.Helper()
-	return func(_ context.Context, attrPath path.Path, target interface{}) diag.Diagnostics {
-		name := attrPath.String()
-		value, ok := attrs[name]
-		if !ok {
-			var diags diag.Diagnostics
-			diags.AddError("unexpected attribute read", name)
-			return diags
-		}
-		switch target := target.(type) {
-		case *types.String:
-			s, ok := value.(string)
-			if !ok {
-				t.Fatalf("%s value is %T, want string", name, value)
-			}
-			*target = types.StringValue(s)
-		case *types.Bool:
-			b, ok := value.(bool)
-			if !ok {
-				t.Fatalf("%s value is %T, want bool", name, value)
-			}
-			*target = types.BoolValue(b)
-		default:
-			t.Fatalf("unexpected target type %T", target)
-		}
-		return nil
-	}
-}
-
-func assertRelModel(t *testing.T, got, want relModel) {
-	t.Helper()
-	if got.ID.ValueString() != want.ID.ValueString() ||
-		got.GroupID.ValueString() != want.GroupID.ValueString() ||
-		got.TargetID.ValueString() != want.TargetID.ValueString() ||
-		got.Value.ValueString() != want.Value.ValueString() ||
-		got.Type.ValueString() != want.Type.ValueString() ||
-		got.Comment.ValueString() != want.Comment.ValueString() ||
-		got.Audit.ValueBool() != want.Audit.ValueBool() {
-		t.Fatalf("unexpected model:\n got: %#v\nwant: %#v", got, want)
 	}
 }
